@@ -1,7 +1,15 @@
 # Academy MCP agent platform
 
-Implementation version: 0.6.0. PR #54 was merged and deployed on 2026-11-01; the final release verification below distinguishes historical local reports from the live result.
+This checkout implements 0.6.1. The deployment of PR #54 on 2026-11-01 and the earlier release checks below refer to 0.6.0.
 Local implementation for mcp-academy#48 and Academy#12. This document describes the MCP checkout. Academy owns content, operation definitions, domain logic, pricing and package licensing. Root integration, independent acceptance and deployment remain separate steps.
+
+## Registry validation in 0.6.1
+
+Each request still reads the live registry and checks permissions. The server reuses compiled validators for the current set of input and output schemas. A changed schema starts a new set, even if its ID stays the same. In-flight requests finish with their original validators. No grant, token or response is cached.
+
+The old compiler kept references to fresh schema objects from every registry read. With the 52-operation fixture, 110 reads and input checks retained 156.05 MiB of JavaScript heap after forced garbage collection. The same check retained 10.70 MiB after the fix. A separate 3,500-read run stayed below 14 MiB at the measured intervals. These are local fixture measurements. Production monitoring should also track container memory and restarts.
+
+Run `npm test` for repeated reads, permission changes, concurrent schema changes, aliases, broken references and recovery. The fix requires no database changes.
 
 ## One live contract
 
@@ -62,7 +70,7 @@ Rendered OAuth consent HTML was checked in de/en/es, including the unchecked spe
 
 ## Discovery version
 
-ServerInfo, npm metadata, plugin.json and server.json use 0.6.0; the offline server imports the same VERSION constant. Installed SDK: 1.32.2. Latest protocol: 2025-11-25. Supported protocols from SDK types.js: 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05, 2024-10-07. The npm 0.6.0 archive was published on 2026-11-01 and anonymously retrieved with the approved SHA-256 cbc976ea9a5a3edbecb0ce927c4a8ddb15179a8e0df5c3fb0c6e7ca0b2386623: [exact registry artifact](https://registry.npmjs.org/mcp-academy/-/mcp-academy-0.6.0.tgz).
+ServerInfo, npm metadata, plugin.json and server.json use 0.6.1. The offline server imports the same VERSION constant. Installed SDK: 1.32.2. Latest protocol: 2025-11-25. Supported protocols from SDK types.js: 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05, 2024-10-07. The npm 0.6.0 archive was published on 2026-11-01 and anonymously retrieved with the approved SHA-256 cbc976ea9a5a3edbecb0ce927c4a8ddb15179a8e0df5c3fb0c6e7ca0b2386623: [exact registry artifact](https://registry.npmjs.org/mcp-academy/-/mcp-academy-0.6.0.tgz).
 
 ## Legacy family consistency and quote input unions
 
