@@ -1,6 +1,6 @@
 # mcp-academy
 
-Implementation version: 0.6.0. No publication or deployment is implied.
+Implementation version: 0.6.1. No publication or deployment is implied.
 StudioMeyer Academy in your AI client. Public learning paths, lessons, library content and search are read live from [Academy](https://studiomeyer.academy). German is the default; English and Spanish are supported.
 
 Connect without signing in:

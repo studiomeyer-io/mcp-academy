@@ -3,7 +3,7 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema,ListToolsRequestSchema,ListResourcesRequestSchema,ReadResourceRequestSchema,type CallToolResult,McpError,ErrorCode } from "@modelcontextprotocol/sdk/types.js";
 import { loadRegistry,toolsFor,executeOperation,readDocumentation,DOCUMENT_URIS,type CallIdentity,AcademyUnavailable,failure,validateToolCall } from "./academy-client.js";
 import { isDocsTool } from "./core/docs-tools.js";
-export const VERSION="0.6.0";
+export const VERSION="0.6.1";
 export interface ServerOptions {identity?:CallIdentity|null; mode?:"full"|"docs"}
 export function createServer(options:ServerOptions={}):Server {
   const docs=options.mode==="docs";

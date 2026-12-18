@@ -1,7 +1,6 @@
 /** Live Academy operation registry and shared execute contract. No content bundle. */
 import { randomUUID } from "node:crypto";
-import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
-import { Ajv2020 } from "ajv/dist/2020.js";
+import { Ajv2020, type ValidateFunction } from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 import type { JsonSchemaType } from "@modelcontextprotocol/sdk/validation";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
@@ -21,9 +20,56 @@ export interface Operation {
 export interface Registry {operations:Operation[]; [key:string]:unknown}
 export interface CallIdentity {grant:Grant;accessToken:string; revalidate:()=>Promise<Grant | null>}
 export type AcademyLocale="de"|"en"|"es";
-const ajv=new Ajv2020({strict:false,allErrors:true});
-addFormats(ajv);
-const validator=new AjvJsonSchemaValidator(ajv);
+// Ajv keeps a strong reference to each compiled object. A fresh /v1 response
+// also means fresh objects, even when all schemas are byte-for-byte identical.
+function compileSchemas(registry: Registry) {
+  // Register service IDs explicitly for cross-references. Derived tools and
+  // aliases may extend an input while keeping the service schema's $id.
+  const ajv = new Ajv2020({strict:false, allErrors:true, addUsedSchema:false});
+  addFormats(ajv);
+  const schemas = new Map<string, JsonSchemaType>();
+  for (const op of registry.operations) {
+    for (const schema of [op.inputSchema, op.outputSchema]) {
+      schemas.set(JSON.stringify(schema), schema);
+    }
+  }
+  for (const schema of schemas.values()) {
+    if (typeof schema.$id === "string" && schema.$id) ajv.addSchema(schema);
+  }
+
+  const compiled = new Map<string, ValidateFunction | null>();
+  function validator(schema: JsonSchemaType): ValidateFunction {
+    const key = JSON.stringify(schema);
+    const cached = compiled.get(key);
+    if (cached === null) throw new Error("Invalid Academy schema");
+    if (cached) return cached;
+    // Ajv can also retain objects when compilation fails. Only attempt each
+    // generated shape once per generation, even on repeated invalid input.
+    compiled.set(key, null);
+    const validate = ajv.compile(schema);
+    if ("$async" in validate && validate.$async) throw new Error("Expected synchronous Academy schema");
+    compiled.set(key, validate);
+    return validate;
+  }
+  for (const schema of schemas.values()) validator(schema);
+  return validator;
+}
+
+type Validators = ReturnType<typeof compileSchemas>;
+const inFlight = new WeakMap<Registry, Validators>();
+let current: {key:string; validators:Validators} | undefined;
+
+function validatorsFor(registry: Registry): Validators {
+  const existing = inFlight.get(registry);
+  if (existing) return existing;
+  // Retain one compiled generation. Each request still fetches live metadata,
+  // checks grants and stays on its own schemas while an operation is pending.
+  const key = JSON.stringify(registry.operations.map(op => [op.inputSchema, op.outputSchema]));
+  if (current?.key !== key) current = {key, validators:compileSchemas(registry)};
+  inFlight.set(registry, current.validators);
+  return current.validators;
+}
+
 export function academyBaseUrl(): string {
   const url=new URL(process.env.ACADEMY_BASE_URL || "https://studiomeyer.academy");
   if(url.protocol!=="https:" && !(url.protocol==="http:" && ["localhost","127.0.0.1","[::1]"].includes(url.hostname))) throw new Error("Academy base URL must use HTTPS or loopback HTTP");
@@ -74,7 +120,6 @@ export async function loadRegistry():Promise<Registry> {
     for(const operation of registry.operations) {
       if(!operation || typeof operation.id!=="string" || ids.has(operation.id) || typeof operation.description!=="string" || !Array.isArray(operation.requiredScopes) || operation.requiredScopes.some(scope=>!SCOPES.includes(scope as typeof SCOPES[number])) || typeof operation.public!=="boolean" || operation.inputSchema?.type!=="object" || !operation.outputSchema || typeof operation.outputSchema!=="object")throw new Error("Invalid registry operation");
       ids.add(operation.id);
-      validator.getValidator(operation.inputSchema);validator.getValidator(operation.outputSchema);
       if(operation.mcp) {
         if(!Array.isArray(operation.mcp.names) || !Array.isArray(operation.mcp.deprecatedAliases) || !operation.mcp.annotations || typeof operation.mcp.annotations.readOnlyHint!=="boolean")throw new Error("Invalid tool metadata");
         for(const name of [...operation.mcp.names,...operation.mcp.deprecatedAliases]) {
@@ -82,6 +127,7 @@ export async function loadRegistry():Promise<Registry> {
         }
       }
     }
+    validatorsFor(registry);
     return registry;
   } catch(error) {
     if(error instanceof AcademyUnavailable)throw error;
@@ -94,6 +140,7 @@ function canAccess(operation:Operation,grant:Grant|null):boolean {
 const errorSchema={type:"object",required:["code","slug","message","hint","documentation_url"],properties:{code:{type:"number"},slug:{type:"string",minLength:1},message:{type:"string",minLength:1},hint:{type:"string",minLength:1},documentation_url:{type:"string",minLength:1}},additionalProperties:true};
 /** Rebase local JSON pointers because the service schema moves inside the envelope. */
 function nestedSchema(schema:unknown,pointer:string):unknown {
+  if (schema && typeof schema === "object" && "$id" in schema && schema.$id) return schema;
   if(Array.isArray(schema))return schema.map(item=>nestedSchema(item,pointer));
   if(!schema || typeof schema!=="object")return schema;
   return Object.fromEntries(Object.entries(schema).filter(([key])=>key!=="$schema").map(([key,value])=>[key,(key==="$ref" || key==="$dynamicRef") && typeof value==="string" && value.startsWith("#/") ? `${pointer}${value.slice(1)}` : nestedSchema(value,pointer)]));
@@ -129,7 +176,8 @@ export function validateToolCall(registry:Registry,name:string,input:Record<stri
   const locale:AcademyLocale=input.locale==="en"||input.locale==="es"?input.locale:"de";
   const operation=registry.operations.find(op=>op.mcp && [...op.mcp.names,...op.mcp.deprecatedAliases].includes(name));
   if(!operation)return failure("not_found",1101,"Unknown tool.","Read tools/list for available tools.",locale);
-  if(!validator.getValidator(toolInputSchema(operation,name))(input).valid)return failure("validation_failed",1100,"Invalid tool arguments.","Read tools/list and use the declared fields and types.",locale);
+  const validate = validatorsFor(registry)(toolInputSchema(operation,name));
+  if(!validate(input))return failure("validation_failed",1100,"Invalid tool arguments.","Read tools/list and use the declared fields and types.",locale);
   return null;
 }
 export async function executeOperation(registry:Registry,name:string,input:Record<string,unknown>,identity:CallIdentity|null):Promise<Envelope> {
@@ -151,7 +199,8 @@ export async function executeOperation(registry:Registry,name:string,input:Recor
   if(idempotencyKey!==undefined && (typeof idempotencyKey!=="string" || !/^[\x21-\x7e]{1,200}$/.test(idempotencyKey)))return fail("validation_failed",1100,"Invalid idempotency key.","Use a nonempty ASCII idempotencyKey of at most 200 characters.");
   const alias=operation.mcp!.deprecatedAliases.includes(name);
   // Only declared legacy aliases defer normalization to Academy. Canonical inputs stay strict.
-  if(!alias && !validator.getValidator(operation.inputSchema)(serviceInput).valid)return fail("validation_failed",1100,"The tool input does not match its schema.","Read tools/list and supply the declared fields and types.");
+  const validator = validatorsFor(registry);
+  if(!alias && !validator(operation.inputSchema)(serviceInput))return fail("validation_failed",1100,"The tool input does not match its schema.","Read tools/list and supply the declared fields and types.");
   const payment=serviceInput.payment;
   const paid=operation.creditEffect==="spend" || operation.creditEffect==="conditional" && payment && typeof payment==="object" && (payment as Record<string,unknown>).kind==="credits";
   if(paid && !grant?.scopes.includes("credits:spend"))return fail("credits_spend_not_granted",1003,"This grant cannot spend credits.","Reconnect with explicit credits:spend consent.");
@@ -170,8 +219,8 @@ export async function executeOperation(registry:Registry,name:string,input:Recor
     const envelope:unknown=await response.json();
     if(!isEnvelope(envelope))throw new Error("Invalid service envelope");
     if(!response.ok && envelope.success)throw new Error("Inconsistent service status");
-    if(envelope.success && !validator.getValidator(operation.outputSchema)(envelope.result).valid)throw new Error("Service result does not match declared result schema");
-    if(!validator.getValidator(envelopeOutputSchema(operation.outputSchema))(envelope).valid)throw new Error("Service envelope does not match MCP output schema");
+    if(envelope.success && !validator(operation.outputSchema)(envelope.result))throw new Error("Service result does not match declared result schema");
+    if(!validator(envelopeOutputSchema(operation.outputSchema))(envelope))throw new Error("Service envelope does not match MCP output schema");
     return envelope;
   } catch {return fail("temporarily_unavailable",9002,"Academy service is unavailable.","Retry later. For an uncertain credit outcome, inspect the credit ledger before retrying.");}
 }
