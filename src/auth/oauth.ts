@@ -109,7 +109,7 @@ async function authorizeSubmit(req: IncomingMessage,res: ServerResponse): Promis
   const budget=checkMagicLinkMailBudget(email,{requesterIp:clientIp(req)});
   if(budget.ok && await isUserAllowed(email)) {
     const token=randomToken(); await saveMagicLink(token,{...grant,email});
-    await sendMagicLinkEmail(email,`${getBaseUrl()}/authorize/verify?token=${encodeURIComponent(token)}&lang=${locale}`);
+    await sendMagicLinkEmail(email,`${getBaseUrl()}/authorize/verify?token=${encodeURIComponent(token)}&lang=${locale}`,locale);
   }
   return page(res,locale,`<p>${esc(copy.sent)}</p>`);
 }

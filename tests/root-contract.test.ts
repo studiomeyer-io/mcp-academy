@@ -10,6 +10,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createServer,VERSION } from "../src/server.js";
 import { loadRegistry,toolsFor,executeOperation,readDocumentation,envelopeOutputSchema,failure,type Registry,type CallIdentity } from "../src/academy-client.js";
 import { MCP_RESOURCE,REST_RESOURCE,type Grant } from "../src/auth/grants.js";
+process.env.ACADEMY_REGISTRY_CACHE_SECONDS="0";
 const index=JSON.parse(readFileSync(new URL("./root-api-index.fixture.json",import.meta.url),"utf8")) as Registry;
 const aliasCases=JSON.parse(readFileSync(new URL("./root-alias-inputs.fixture.json",import.meta.url),"utf8")) as Array<{name:string;operation:string;input:Record<string,unknown>;normalized:Record<string,unknown>}>;
 const ajv=new Ajv2020({strict:false});addFormats(ajv);
@@ -58,7 +59,7 @@ test("actual imported Root index: public boundary, result unions, envelopes, tra
   await new Promise<void>(resolve=>api.listen(0,"127.0.0.1",resolve));process.env.ACADEMY_BASE_URL=`http://127.0.0.1:${(api.address() as AddressInfo).port}`;
   t.after(async()=>{if(previousBase===undefined)delete process.env.ACADEMY_BASE_URL;else process.env.ACADEMY_BASE_URL=previousBase;if(previousService===undefined)delete process.env.ACADEMY_MCP_SERVICE_TOKEN;else process.env.ACADEMY_MCP_SERVICE_TOKEN=previousService;await new Promise<void>(resolve=>api.close(()=>resolve()));});
   const registry=await loadRegistry();assert.equal(registry.operations.length,52);
-  const free=toolsFor(registry,null);assert.ok(!free.some(tool=>tool.name==="academy_my_access"));assert.ok(free.some(tool=>tool.name==="academy_levels"));
+  const free=toolsFor(registry,null);assert.ok(!free.some(tool=>tool.name==="academy_my_access"));assert.ok(!free.some(tool=>tool.name==="academy_levels"));assert.ok(toolsFor(registry,null,{includeAliases:true}).some(tool=>tool.name==="academy_levels"));
   assert.equal((await executeOperation(registry,"academy_my_access",{},null)).errors[0].slug,"auth_required");assert.equal(calls.length,0);
   const zeroGrant={...grant,scopes:[]};assert.ok(toolsFor(registry,zeroGrant).some(tool=>tool.name==="academy_my_access"));
   let revalidated=0;const zeroIdentity={...identity(zeroGrant),revalidate:async()=>{revalidated++;return zeroGrant;}};
@@ -70,7 +71,7 @@ test("actual imported Root index: public boundary, result unions, envelopes, tra
 
   const pair=InMemoryTransport.createLinkedPair();const server=createServer({identity:identity()});const client=new Client({name:"real-root-schema-client",version:"1"});await server.connect(pair[0]);await client.connect(pair[1]);t.after(async()=>{await client.close();await server.close();});
   assert.equal(client.getServerVersion()?.version,VERSION);assert.equal(VERSION,JSON.parse(readFileSync(new URL("../package.json",import.meta.url),"utf8")).version);
-  const listed=await client.listTools();const creditTool=listed.tools.find(tool=>tool.name==="academy_credits")!;assert.equal(creditTool.outputSchema?.type,"object");assert.ok(creditTool.outputSchema?.oneOf);assert.ok(creditTool.inputSchema.properties?.locale);assert.ok(creditTool.inputSchema.properties?.idempotencyKey);
+  const listed=await client.listTools();const creditTool=listed.tools.find(tool=>tool.name==="academy_credits")!;assert.equal(creditTool.outputSchema?.type,"object");assert.ok(creditTool.outputSchema?.oneOf);assert.ok(creditTool.inputSchema.properties?.locale);assert.equal(creditTool.inputSchema.properties?.idempotencyKey,undefined);
   for(const mode of ["unconfigured","configured"] as const){resultMode=mode;const result=await client.callTool({name:"academy_credits",arguments:{locale:"en"}});assert.equal(result.isError,false);assert.equal((result.structuredContent as {result:{status:string}}).result.status,mode);assert.ok(ajv.validate(creditTool.outputSchema!,result.structuredContent));}
   resultMode="error";const domainError=await client.callTool({name:"academy_credits",arguments:{}});assert.equal(domainError.isError,true);assert.equal((domainError.structuredContent as {errors:Array<{slug:string}>}).errors[0].slug,"insufficient_credits");assert.ok(ajv.validate(creditTool.outputSchema!,domainError.structuredContent));
   resultMode="malformed";const malformed=await client.callTool({name:"academy_credits",arguments:{}});assert.equal(malformed.isError,true);assert.equal((malformed.structuredContent as {errors:Array<{slug:string}>}).errors[0].slug,"temporarily_unavailable");
@@ -109,7 +110,7 @@ test("actual imported Root index: public boundary, result unions, envelopes, tra
     assert.equal(JSON.stringify(quizRead.structuredContent).includes('"correct"'),false);
   }
   assert.equal((await executeOperation(registry,"academy_quiz",{slug:"synthetic-checkpoint",userId:"untrusted-extra"},identity())).errors[0].slug,"validation_failed");
-  assert.match(await readDocumentation("academy://docs/quickstart",registry),/\/quickstart.md/);assert.match(await readDocumentation("academy://docs/errors",registry),/\/v1\/errors/);assert.match(await readDocumentation("academy://docs/package-format",registry),/\/entwickler\/paketformat.md/);
-  await assert.rejects(readDocumentation("https://example.com/academy://docs/quickstart",registry),/Unknown documentation/);await assert.rejects(readDocumentation("academy://docs/quickstart?ref=anything",registry),/Unknown documentation/);
+  assert.match(await readDocumentation("academy://docs/quickstart"),/\/quickstart.md/);assert.match(await readDocumentation("academy://docs/errors"),/\/v1\/errors/);assert.match(await readDocumentation("academy://docs/package-format"),/\/en\/developers\/paketformat.md/);
+  await assert.rejects(readDocumentation("https://example.com/academy://docs/quickstart"),/Unknown documentation/);await assert.rejects(readDocumentation("academy://docs/quickstart?ref=anything"),/Unknown documentation/);
   assert.ok(ajv.validate(envelopeOutputSchema(credits.outputSchema),domainError.structuredContent));
 });

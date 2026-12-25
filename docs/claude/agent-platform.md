@@ -1,11 +1,33 @@
 # Academy MCP agent platform
 
-This checkout implements 0.6.1. The deployment of PR #54 on 2026-11-01 and the earlier release checks below refer to 0.6.0.
+This checkout implements 0.7.0. Sections below name the version they describe; the deployment of PR #54 on 2026-11-01 refers to 0.6.0.
 Local implementation for mcp-academy#48 and Academy#12. This document describes the MCP checkout. Academy owns content, operation definitions, domain logic, pricing and package licensing. Root integration, independent acceptance and deployment remain separate steps.
 
-## Registry validation in 0.6.1
+## Version 0.7.0
 
-Each request still reads the live registry and checks permissions. The server reuses compiled validators for the current set of input and output schemas. A changed schema starts a new set, even if its ID stays the same. In-flight requests finish with their original validators. No grant, token or response is cached.
+Issues #66 to #69, studiomeyer-io/academy#58 and #50 (sign-in mail). 25.12.2026.
+
+**Limits (#66).** A limit answer of the Academy (HTTP 429 or `errors[].slug = rate_limited`) stays `rate_limited` in tool results, `tools/list` and resources, with `details.retry_after_seconds` and the wait in the hint. `temporarily_unavailable` is left for real outages. The registry is reused for 30 seconds (`ACADEMY_REGISTRY_CACHE_SECONDS`), so a tool call costs the Academy one request instead of two; when the limit is reached, a registry of at most ten minutes is used further, after an outage never. Every request to the Academy names this server through `X-Academy-Service-Authorization`; the Academy counts it in its own bucket of 600 requests per minute instead of the shared 120 for unknown callers. The limits per IP and person in this server are unchanged.
+
+**Browser clients (#66).** `src/core/origins.ts` allows claude.ai, claude.com, chatgpt.com, grok.com, x.ai, cursor.com, cursor.sh, vscode.dev, the StudioMeyer domains and localhost. The decision: `/mcp` reads only the Authorization header and never a cookie, so a listed origin gains no rights by itself; the list keeps foreign pages out. `/.well-known/*` and `/health` are readable from any page.
+
+**Size (#67).** `src/core/result-text.ts`: answers up to 6 KB repeat the JSON as text, as MCP recommends for clients that only read `content`. Longer lists and paths become one line per entry with its id. A single lesson, playbook or recipe keeps its readable text in `content`, because a text-only client needs exactly that; it is the only case in which a long body stays in both places. `structuredContent` is always complete and matches the output schema. The Academy itself returns overviews for `academy_start` and `academy_recipes` since its release of the same day.
+
+**Names and fields (#68).** The seven old names are no longer in `tools/list`: 49 instead of 56 names with all scopes, 25 instead of 29 without sign-in, counted on the archived registry fixture. Calls with an old name still work and are normalized by the Academy. `toolsFor(..., {includeAliases:true})` shows them with the required fields of the original. `idempotencyKey` is only offered on tools that save something; on a read it is ignored instead of refused. Missing permissions are reported before invalid input, with `details.missing_scopes`.
+
+**Texts for agents (#69).** `src/core/instructions.ts` is written for the agent: order of calls, where ids come from, errors, and how to explain content to the person. Credits are not mentioned while commerce is not configured. The three resources have a title and description and are all English.
+
+**Sign-in mail.** `sendMagicLinkEmail` takes the language of the sign-in page (de, en, es).
+
+**Version.** Raise `VERSION` in `src/server.ts` and `ACADEMY_MCP_VERSION` in the Academy repository together. `npm run check:live` compares `/health`, `/v1` and `/.well-known/mcp.json`. The npm package was not published with this release; npm still has 0.6.0.
+
+**Dependencies.** hono 4.13.28, @modelcontextprotocol/sdk 1.32.3, nodemailer 10.6.11, @types/node 22.20.8, tsx 4.23.16 (Dependabot #64 and #65). Upgrade notes checked: this server uses neither `createMcpExpressApp` nor an `EventStore`, and it has no sessions that survive a deployment.
+
+Release note for clients: a client that only read the full JSON from `content` of long lists now reads it from `structuredContent`.
+
+## Registry validation since 0.6.1
+
+The registry is read live, reused for a short time since 0.7.0, and permissions are checked per call. The server reuses compiled validators for the current set of input and output schemas. A changed schema starts a new set, even if its ID stays the same. In-flight requests finish with their original validators. No grant, token or response is cached.
 
 The old compiler kept references to fresh schema objects from every registry read. With the 52-operation fixture, 110 reads and input checks retained 156.05 MiB of JavaScript heap after forced garbage collection. The same check retained 10.70 MiB after the fix. A separate 3,500-read run stayed below 14 MiB at the measured intervals. These are local fixture measurements. Production monitoring should also track container memory and restarts.
 
@@ -15,11 +37,11 @@ Run `npm test` for repeated reads, permission changes, concurrent schema changes
 
 Default stdio and hosted MCP load `GET {ACADEMY_BASE_URL}/v1`. Its successful envelope exposes `result.operations`: `id`, `description`, `rest`, `mcp.names`, `mcp.deprecatedAliases`, `mcp.annotations`, `inputSchema`, `outputSchema`, `requiredScopes`, `public` and `creditEffect`. Both name lists are string arrays. Schema compilation, name uniqueness and scope validation fail closed. There is no second live tool registry or knowledge bundle in the MCP.
 
-Execution posts `{operation,input,locale}` to `/api/academy/execute`. Locale defaults to `de`; `en` and `es` are accepted. Public operations receive no auth header. Personal operations are identified by `public: false`, including `academy_my_access` with an empty required-scope list. They always revalidate the grant and require the real user Bearer and the existing service token in `X-Academy-Service-Authorization`. Email headers never establish authority. The service independently checks the same token hash, resource, all required scopes, blocked accounts and revoked families.
+Execution posts `{operation,input,locale}` to `/api/academy/execute`. Locale defaults to `de`; `en` and `es` are accepted. Public operations receive no user token, only the service header that names this server. Personal operations are identified by `public: false`, including `academy_my_access` with an empty required-scope list. They always revalidate the grant and require the real user Bearer and the existing service token in `X-Academy-Service-Authorization`. Email headers never establish authority. The service independently checks the same token hash, resource, all required scopes, blocked accounts and revoked families.
 
 The upstream output schema describes the service result and may be a valid object union without a top-level type. Every live MCP tool advertises an envelope schema with `type: object` and success/error `oneOf`, nesting that result schema in the success branch. Successful service responses validate `envelope.result`; domain errors validate against the error-envelope branch and never against the success result schema. Runtime input/output validation uses the installed MCP SDK's AJV provider. Local connection and permission failures have stable slugs/codes, hints, documentation URLs and request IDs; upstream domain errors remain intact. Nested quote consent (`consent.userConfirmed`, `consent.quoteId`, `consent.maximumCredits`) does not replace `credits:spend`. Credit actions additionally require `idempotencyKey`. Locale and idempotencyKey are exposed in MCP input schemas but removed before strict service input validation: locale is sent separately in the bridge body and idempotencyKey as the HTTP Idempotency-Key header. Stored approvals and conditional paid flows remain subject to Academy authorization. Only declared deprecated aliases defer legacy field normalization to the strict Root adapter; canonical tools retain local strict input validation.
 
-`academy://docs/quickstart`, `academy://docs/errors` and `academy://docs/package-format` load live machine documentation from the same Academy origin. Confirmed paths are `/quickstart.md`, `/v1/errors` and `/entwickler/paketformat.md`; the actual index `links` map takes precedence. Resource URIs must match exactly; referrer-like strings and query-suffixed resource names are rejected. Documentation responses must be Markdown/plain text, not an HTML fallback.
+`academy://docs/quickstart`, `academy://docs/errors` and `academy://docs/package-format` load live machine documentation from the same Academy origin. Paths since 0.7.0: `/quickstart.md`, `/v1/errors?locale=en` and `/en/developers/paketformat.md`, all English. Resource URIs must match exactly; referrer-like strings and query-suffixed resource names are rejected. Documentation responses must be Markdown/plain text, not an HTML fallback.
 
 ## Authentication and persistence
 
@@ -63,14 +85,14 @@ Rendered OAuth consent HTML was checked in de/en/es, including the unchecked spe
 ## Sources
 
 - [MCP authorization](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization)
-- [MCP TypeScript SDK v1](https://github.com/modelcontextprotocol/typescript-sdk/tree/v1.x), installed 1.32.2
+- [MCP TypeScript SDK v1](https://github.com/modelcontextprotocol/typescript-sdk/tree/v1.x), installed 1.32.3
 - [RFC 8707 resource indicators](https://www.rfc-editor.org/rfc/rfc8707.html)
 - [RFC 9700 OAuth security](https://www.rfc-editor.org/rfc/rfc9700.html)
 - [mcp-academy issue 48](https://github.com/studiomeyer-io/mcp-academy/issues/48)
 
 ## Discovery version
 
-ServerInfo, npm metadata, plugin.json and server.json use 0.6.1. The offline server imports the same VERSION constant. Installed SDK: 1.32.2. Latest protocol: 2025-11-25. Supported protocols from SDK types.js: 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05, 2024-10-07. The npm 0.6.0 archive was published on 2026-11-01 and anonymously retrieved with the approved SHA-256 cbc976ea9a5a3edbecb0ce927c4a8ddb15179a8e0df5c3fb0c6e7ca0b2386623: [exact registry artifact](https://registry.npmjs.org/mcp-academy/-/mcp-academy-0.6.0.tgz).
+ServerInfo, npm metadata, plugin.json and server.json use 0.7.0. The offline server imports the same VERSION constant. Installed SDK: 1.32.3. Latest protocol: 2025-11-25. Supported protocols from SDK types.js: 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05, 2024-10-07. The npm 0.6.0 archive was published on 2026-11-01 and anonymously retrieved with the approved SHA-256 cbc976ea9a5a3edbecb0ce927c4a8ddb15179a8e0df5c3fb0c6e7ca0b2386623: [exact registry artifact](https://registry.npmjs.org/mcp-academy/-/mcp-academy-0.6.0.tgz).
 
 ## Legacy family consistency and quote input unions
 
