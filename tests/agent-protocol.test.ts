@@ -13,6 +13,10 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createServer,VERSION } from "../src/server.js";
 import { createOfflineServer } from "../src/offline-server.js";
 import { toolsFor,failure,type Registry } from "../src/academy-client.js";
+import type { Grant } from "../src/auth/grants.js";
+process.env.ACADEMY_REGISTRY_CACHE_SECONDS="0";
+/** academy_welcome, academy_tutor_context, academy_levels and academy_lessons belong to public operations. */
+const FREE_ALIASES=4;
 const read=(path:string)=>JSON.parse(readFileSync(new URL(path,import.meta.url),"utf8"));
 const fixture=read("./root-api-index.fixture.json") as Registry;
 function noExternalRefs(value:unknown):void {
@@ -29,8 +33,10 @@ test("official Agent Plugins 1.0.0 schemas, transport and actual versions agree"
 });
 test("all public and personal output schemas are self-contained and compile using actual MCP SDK validator",()=>{
   const ajv=new Ajv2020({strict:false});addFormats(ajv);const validator=new AjvJsonSchemaValidator(ajv);
-  const tools=toolsFor(fixture,{scopes:["learn:read","learn:write","credits:spend"],resource:"https://mcp.studiomeyer.academy/mcp",grant_version:2,consented_at:new Date()});
-  assert.equal(tools.length,56);assert.equal(toolsFor(fixture,null).length,29);
+  const full:Grant={scopes:["learn:read","learn:write","credits:spend"],resource:"https://mcp.studiomeyer.academy/mcp",grant_version:2,consented_at:new Date()};
+  const tools=toolsFor(fixture,full,{includeAliases:true});
+  // 0.7.0 lists 49 names; the seven old ones stay callable and keep valid schemas.
+  assert.equal(tools.length,56);assert.equal(toolsFor(fixture,full).length,49);assert.equal(toolsFor(fixture,null).length,29-FREE_ALIASES);
   for(const tool of tools){assert.ok(tool.outputSchema);noExternalRefs(tool.outputSchema);const validate=validator.getValidator(tool.outputSchema);assert.equal(validate(failure("payment_required",4001,"Payment required.","Review the paywall.")).valid,true,tool.name);}
 });
 test("real SDK returns protocol errors for malformed calls and preserves execution paywalls",async t=>{

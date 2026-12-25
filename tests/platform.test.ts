@@ -9,6 +9,8 @@ import { handleMcp } from "../src/http.js";
 import { executeOperation,loadRegistry,toolsFor,readDocumentation,type Registry } from "../src/academy-client.js";
 import { MCP_RESOURCE,REST_RESOURCE,type Grant } from "../src/auth/grants.js";
 import type { AddressInfo } from "node:net";
+// Every registry read is live in this file; the short cache is tested in limits.test.ts.
+process.env.ACADEMY_REGISTRY_CACHE_SECONDS="0";
 const outputSchema={type:"object",required:["operation","locale","input"],properties:{operation:{type:"string"},locale:{enum:["de","en","es"]},input:{type:"object"}},additionalProperties:false};
 const inputSchema={type:"object" as const,properties:{query:{type:"string"},id:{type:"string"},consent:{type:"object",properties:{userConfirmed:{const:true},quoteId:{type:"string"},maximumCredits:{type:"number"}},required:["userConfirmed","quoteId","maximumCredits"],additionalProperties:false}},additionalProperties:false};
 const registry:Registry={operations:[
@@ -36,7 +38,8 @@ test("live registry and real SDK enforce anonymous, scope, audience and service 
   const previous=process.env.ACADEMY_BASE_URL;process.env.ACADEMY_BASE_URL=`http://127.0.0.1:${(api.address() as AddressInfo).port}`;
   t.after(async()=>{process.env.ACADEMY_BASE_URL=previous;await new Promise<void>(resolve=>api.close(()=>resolve()));});
   const live=await loadRegistry();assert.equal(live.operations.length,4);
-  assert.deepEqual(toolsFor(live,null).map(tool=>tool.name),["academy_start","search","fetch","academy_welcome"]);
+  assert.deepEqual(toolsFor(live,null).map(tool=>tool.name),["academy_start","search","fetch"]);
+  assert.deepEqual(toolsFor(live,null,{includeAliases:true}).map(tool=>tool.name),["academy_start","search","fetch","academy_welcome"]);
   assert.equal(toolsFor(live,grant).some(tool=>tool.name==="academy_note_save"),false);
   assert.equal(toolsFor(live,{...grant,resource:REST_RESOURCE}).some(tool=>tool.name==="academy_notes"),false);
   const pair=InMemoryTransport.createLinkedPair();const server=createServer();const client=new Client({name:"test",version:"1"});
@@ -51,7 +54,9 @@ test("live registry and real SDK enforce anonymous, scope, audience and service 
   assert.equal((bypass.structuredContent as {errors:Array<{slug:string}>}).errors[0].slug,"auth_required");
   assert.equal(calls.length,3);assert.equal(calls[0].headers.authorization,undefined);assert.equal(calls[0].headers["x-academy-service-authorization"],undefined);
   const docs=await client.listResources();assert.equal(docs.resources.length,3);
-  assert.match(await readDocumentation("academy://docs/package-format",live),/^# Live \/entwickler\/paketformat.md/);
+  assert.ok(docs.resources.every(resource=>resource.description && resource.title));
+  assert.match(await readDocumentation("academy://docs/package-format"),/^# Live \/en\/developers\/paketformat.md/);
+  assert.match(await readDocumentation("academy://docs/errors"),/locale=en/);
   const missing=await executeOperation(live,"academy_notes",{},{grant,accessToken:"synthetic-user-token",revalidate:async()=>grant});assert.equal(missing.errors[0].slug,"temporarily_unavailable");assert.equal(calls.length,3);
   process.env.ACADEMY_MCP_SERVICE_TOKEN="synthetic-service-token";
   t.after(()=>{if(previousService===undefined)delete process.env.ACADEMY_MCP_SERVICE_TOKEN;else process.env.ACADEMY_MCP_SERVICE_TOKEN=previousService;});

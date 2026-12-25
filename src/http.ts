@@ -7,10 +7,11 @@ import { handleOAuth, checkBearerToken, hydrateOAuthState, startOAuthCleanup } f
 import { validateEnvAtStartup } from "./core/startup-checks.js";
 import { getBaseUrl, getPort, getHost } from "./core/base-url.js";
 import { clientIp } from "./core/client-ip.js";
+import { isOriginAllowed, isPublicDocument } from "./core/origins.js";
 import { checkIpRateLimit, checkUserRateLimit } from "./safety/rate-limit.js";
 import { isUserAllowed } from "./auth/users.js";
 import { authenticateBearer } from "./auth/oauth-persistence.js";
-import { failure } from "./academy-client.js";
+import { failure, rateLimited } from "./academy-client.js";
 
 // Host comes from base-url.ts and NOWHERE else. A second copy here used `??`
 // where base-url.ts uses `||`: with ACADEMY_MCP_HOST set but EMPTY, this file
@@ -21,31 +22,21 @@ import { failure } from "./academy-client.js";
 // WWW-Authenticate header, metadata documents and magic-link emails.
 const MCP_PATH = process.env.MCP_PATH ?? "/mcp";
 
-/**
- * Clients that may drive this server from a browser. A request with no Origin
- * at all is allowed - native MCP clients do not send one, and rejecting them
- * would be rejecting almost everybody.
- */
-const ALLOWED_ORIGIN_RE =
-  /^https:\/\/(claude\.ai|chat\.openai\.com|chatgpt\.com|x\.ai|.*\.cursor\.sh|studiomeyer\.academy|.*\.studiomeyer\.academy|studiomeyer\.io|.*\.studiomeyer\.io)$/;
-const LOCALHOST_ORIGIN_RE = /^https?:\/\/localhost(:\d+)?$/;
-
-function isOriginAllowed(origin: string | undefined): boolean {
-  if (!origin) return true;
-  return ALLOWED_ORIGIN_RE.test(origin) || LOCALHOST_ORIGIN_RE.test(origin);
-}
-
-function setCommonHeaders(res: ServerResponse, origin: string | undefined): void {
+function setCommonHeaders(res: ServerResponse, origin: string | undefined, pathname: string): void {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("X-Frame-Options", "DENY");
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
-  if (origin && isOriginAllowed(origin)) {
+  if (isPublicDocument(pathname)) {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "content-type, mcp-protocol-version");
+  } else if (origin && isOriginAllowed(origin)) {
     res.setHeader("Access-Control-Allow-Origin", origin);
     res.setHeader("Vary", "Origin");
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
     res.setHeader("Access-Control-Allow-Headers", "content-type, authorization, mcp-session-id, mcp-protocol-version");
     // UPPERCASE is not cosmetic - lowercase breaks Claude.ai and Claude Desktop.
-    res.setHeader("Access-Control-Expose-Headers", "MCP-Session-ID, mcp-protocol-version, WWW-Authenticate");
+    res.setHeader("Access-Control-Expose-Headers", "MCP-Session-ID, mcp-protocol-version, WWW-Authenticate, Retry-After");
   }
 }
 
@@ -87,7 +78,7 @@ export async function handleMcp(req: IncomingMessage, res: ServerResponse): Prom
   const ipRate = checkIpRateLimit(ip);
   if (!ipRate.ok) {
     res.writeHead(429, { "Content-Type": "application/json", "Retry-After": String(ipRate.retry_after_seconds ?? 60) });
-    res.end(JSON.stringify(failure("rate_limited",1200,"Too many requests.","Wait for Retry-After before retrying.")));
+    res.end(JSON.stringify(rateLimited(ipRate.retry_after_seconds ?? 60)));
     return;
   }
 
@@ -108,7 +99,7 @@ export async function handleMcp(req: IncomingMessage, res: ServerResponse): Prom
       }
     } catch {res.writeHead(503,{"Content-Type":"application/json"});res.end(JSON.stringify(failure("temporarily_unavailable",9002,"Authorization cannot be verified.","Retry later.")));return;}
     const userRate=checkUserRateLimit(verdict.email);
-    if(!userRate.ok) {res.writeHead(429,{"Content-Type":"application/json","Retry-After":String(userRate.retry_after_seconds ?? 60)});res.end(JSON.stringify(failure("rate_limited",1200,"Too many requests.","Wait for Retry-After before retrying.")));return;}
+    if(!userRate.ok) {res.writeHead(429,{"Content-Type":"application/json","Retry-After":String(userRate.retry_after_seconds ?? 60)});res.end(JSON.stringify(rateLimited(userRate.retry_after_seconds ?? 60)));return;}
   }
 
   if (req.method !== "POST" && req.method !== "GET") {
@@ -152,8 +143,8 @@ export async function startHttp(): Promise<void> {
     // the process down. One bad request should be a 400, not an outage.
     try {
       const origin = req.headers.origin;
-      setCommonHeaders(res, origin);
       const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
+      setCommonHeaders(res, origin, url.pathname);
 
       if (req.method === "OPTIONS") { res.writeHead(204).end(); return; }
 

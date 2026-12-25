@@ -1,6 +1,6 @@
 # mcp-academy
 
-Implementation version: 0.6.1. No publication or deployment is implied.
+Implementation version: 0.7.0. No publication or deployment is implied. What changed: [release notes](./docs/claude/agent-platform.md#version-070).
 StudioMeyer Academy in your AI client. Public learning paths, lessons, library content and search are read live from [Academy](https://studiomeyer.academy). German is the default; English and Spanish are supported.
 
 Connect without signing in:
@@ -9,7 +9,7 @@ Connect without signing in:
 https://mcp.studiomeyer.academy/mcp?access=free
 ```
 
-Connect with OAuth for personal learning, notes, quizzes, purchased content and credits:
+Connect with OAuth for personal learning, notes and quizzes:
 
 ```text
 https://mcp.studiomeyer.academy/mcp
@@ -50,7 +50,7 @@ Default stdio is live and public. It requires network access to Academy. For Cla
 }
 ```
 
-Start with `academy_start`. Tool names, result schemas, public/account visibility, annotations, required scopes and deprecated aliases come from the live [operation registry](https://studiomeyer.academy/v1). Personal tools are absent from the free tool list and cannot be invoked directly without permission. Old learning and quiz names remain available only as the aliases declared by that registry for the compatibility version. Certificates, XP, rankings and arena remain dormant.
+Start with `academy_start`. Tool names, result schemas, public/account visibility, annotations and required scopes come from the live [operation registry](https://studiomeyer.academy/v1). Personal tools are absent from the free tool list and cannot be invoked directly without permission. Seven old names (`academy_welcome`, `academy_tutor_context`, `academy_stats`, `academy_next_lesson`, `academy_progress_complete`, `academy_levels`, `academy_lessons`) are no longer listed since 0.7.0. Calls that still use them keep working; new integrations use the current names. Certificates, XP, rankings and arena remain dormant.
 
 For the preserved historical curriculum snapshot, explicitly opt in:
 
@@ -69,7 +69,7 @@ MCP resources:
 - `academy://docs/errors`
 - `academy://docs/package-format`
 
-These read Academy's machine documents at request time. The service output schema describes `result`. Each MCP tool wraps it in an honest success/error envelope schema with `type: object` and `oneOf`. `locale` and `idempotencyKey` are MCP transport fields: locale goes into the bridge envelope, and the key becomes the HTTP `Idempotency-Key` header; neither is added to strict service input. Tool results carry the same `{success,result,errors,messages,request_id}` envelope as REST in `structuredContent` and text, with `isError` set for failures. Errors include stable `code`, `slug`, `message`, `hint` and `documentation_url` fields. Unknown tool names and arguments that violate the published schema are JSON-RPC `-32602` errors with an English protocol message and the localized Academy envelope in `error.data`. Execution failures, missing content and paywalls remain `isError` results. OAuth endpoints retain their standard OAuth error format.
+These read Academy's machine documents at request time. The service output schema describes `result`. Each MCP tool wraps it in an honest success/error envelope schema with `type: object` and `oneOf`. The server adds two input fields: `locale` on every tool, and `idempotencyKey` only on tools that save something. Locale goes into the bridge envelope, and the key becomes the HTTP `Idempotency-Key` header; neither is added to strict service input. Tool results carry the same `{success,result,errors,messages,request_id}` envelope as REST in `structuredContent`, with `isError` set for failures. The text part repeats it up to 6 KB; longer lists become one line per entry, long texts their readable body. Errors include stable `code`, `slug`, `message`, `hint` and `documentation_url` fields. Unknown tool names and arguments that violate the published schema are JSON-RPC `-32602` errors with an English protocol message and the localized Academy envelope in `error.data`. Execution failures, missing content and paywalls remain `isError` results. OAuth endpoints retain their standard OAuth error format.
 
 ## Hosted configuration
 
@@ -88,7 +88,8 @@ npm run start:http
 |---|---|
 | `ACADEMY_BASE_URL` | Trusted Academy origin; defaults to `https://studiomeyer.academy`. Only HTTPS or loopback HTTP is accepted. |
 | `ACADEMY_MCP_DATABASE_URL` | Academy's shared database containing `academy_mcp_*` OAuth tables. |
-| `ACADEMY_MCP_SERVICE_TOKEN` | Additional service authorization for personal execute calls. It never substitutes for the user's access token. |
+| `ACADEMY_MCP_SERVICE_TOKEN` | Names this server to the Academy on every request, so its readers have their own request limit, and is required for personal execute calls. It never substitutes for the user's access token. |
+| `ACADEMY_REGISTRY_CACHE_SECONDS` | How long the operation registry is reused; default 30, `0` reads it live on every request. Grants are never cached. |
 | `ACADEMY_MCP_BASE_URL` | Public issuer URL, `https://mcp.studiomeyer.academy`. |
 | `ACADEMY_MCP_HOST` / `ACADEMY_MCP_PORT` | Bind address and port; defaults `127.0.0.1:3116`. |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | Existing magic-link mail configuration. |
@@ -97,7 +98,7 @@ npm run start:http
 | `ACADEMY_AGENT_ASSERTION_SECRET` | Dedicated persistent random signing secret, at least 32 random bytes encoded as base64url. Enables the anonymous registration/claim profile; do not reuse other service credentials. |
 | `ACADEMY_MCP_TRUSTED_IP_HEADER` | Existing reverse-proxy IP policy; configure only with a verified trusted proxy. |
 
-A personal call sends the real user Bearer plus `X-Academy-Service-Authorization: Bearer <service token>` to `/api/academy/execute`. Public calls send neither. Academy independently checks audience, scopes, revocation and blocking against the same database. The MCP and REST resources are distinct: `https://mcp.studiomeyer.academy/mcp` and `https://studiomeyer.academy/v1`.
+A personal call sends the real user Bearer plus `X-Academy-Service-Authorization: Bearer <service token>` to `/api/academy/execute`. Public calls send only the service header, never a user token. Academy independently checks audience, scopes, revocation and blocking against the same database. The MCP and REST resources are distinct: `https://mcp.studiomeyer.academy/mcp` and `https://studiomeyer.academy/v1`.
 
 ## Verification
 
