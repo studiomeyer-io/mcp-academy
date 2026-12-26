@@ -9,6 +9,8 @@ import type { Envelope } from "../academy-client.js";
  *   - small answers: the JSON, as recommended
  *   - lists and paths above the limit: one line per entry with its id, so a
  *     text-only client can go on with fetch or academy_lesson
+ *   - every other list (notes, reviews, installs ...): the JSON. Their entries
+ *     cannot be read with fetch, so a short line would lose their content
  *   - one lesson, playbook or recipe: its text. A text-only client needs
  *     exactly that; it is the only case in which the body stays in both places
  */
@@ -17,9 +19,14 @@ type Row = Record<string, unknown>;
 const isRow = (value: unknown): value is Row => !!value && typeof value === "object" && !Array.isArray(value);
 const text = (value: unknown): string => typeof value === "string" ? value : "";
 
+/** The id fetch accepts, or an empty string. Glossary entries carry only their slug. */
+function fetchId(entry: Row): string {
+  if (text(entry.conceptType) && text(entry.slug)) return `concept:${text(entry.slug)}`;
+  return /^(?:lesson|playbook|recipe|concept|prompt):./.test(text(entry.id)) ? text(entry.id) : "";
+}
 function line(entry: Row, indent = ""): string {
   const meta = isRow(entry.meta) ? entry.meta : {};
-  const id = text(entry.id) || text(entry.slug) || text(meta.slug);
+  const id = fetchId(entry) || text(entry.id) || text(entry.slug) || text(meta.slug);
   const title = text(entry.title) || text(entry.name) || text(meta.title);
   const about = text(entry.description) || text(entry.summary) || text(meta.description);
   return `${indent}- ${[id, title, about].filter(Boolean).join(" | ")}`;
@@ -49,7 +56,10 @@ export function resultText(envelope: Envelope): string {
   if (isRow(result.path)) lines = pathLines(result.path);
   else if (result.paths === rows && rows) lines = rows.filter(isRow).flatMap(pathLines);
   else if (Array.isArray(result.steps)) lines = [`${text(result.moduleId)}: ${text(result.title)}`, ...result.steps.filter(isRow).map(step => line(step, "  "))];
-  else if (rows) lines = rows.filter(isRow).map(entry => line(isRow(entry.item) ? entry.item : entry));
+  else if (rows) {
+    const entries = rows.filter(isRow).map(entry => isRow(entry.item) ? entry.item : entry);
+    if (entries.length && entries.every(entry => fetchId(entry) && (text(entry.title) || text(entry.name)))) lines = entries.map(entry => line(entry));
+  }
   if (!lines) return json;
   const cursor = text(result.nextCursor);
   return [`Short list, complete data in structuredContent. Read an entry with fetch and its id.`, ...lines, ...(cursor ? [`More entries: repeat the call with cursor ${cursor}`] : [])].join("\n");

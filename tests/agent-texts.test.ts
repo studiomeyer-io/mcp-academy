@@ -50,3 +50,11 @@ test("one long text stays readable for text-only clients and names its language"
   assert.ok(text.includes(body));assert.match(text,/^id: recipe:1\.1\ncontent_locale: en \(not available/);assert.equal(text.split("Absatz.").length-1,1000);
   const unknown=envelope({something:"x".repeat(FULL_TEXT_LIMIT)});assert.equal(resultText(unknown),JSON.stringify(unknown));
 });
+
+test("lists whose entries fetch cannot read stay complete, glossary ids are fetchable",()=>{
+  const notes=envelope({items:Array.from({length:20},(_,i)=>({id:`note${i}`,lesson:{level:1,slug:"a"},locale:"de",body:"Mein Gedanke ".repeat(40),createdAt:"2026-12-26",updatedAt:"2026-12-26"})),nextCursor:null});
+  assert.ok(JSON.stringify(notes).length>FULL_TEXT_LIMIT);assert.equal(resultText(notes),JSON.stringify(notes));
+  const installs=envelope({items:Array.from({length:80},(_,i)=>({id:`install-${i}`,title:"Paket",state:"planned",note:"x".repeat(80)})),nextCursor:null});assert.equal(resultText(installs),JSON.stringify(installs));
+  const glossary=resultText(envelope({items:Array.from({length:40},(_,i)=>({slug:i?`begriff_${i}`:"claude_md",conceptType:"pattern",name:"Begriff",summary:"Kurz",body:"y".repeat(300),tags:[]})),nextCursor:null}));
+  assert.match(glossary,/- concept:claude_md \| Begriff \| Kurz/);assert.doesNotMatch(glossary,/yyyy/);
+});
