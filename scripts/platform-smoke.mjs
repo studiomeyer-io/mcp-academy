@@ -23,14 +23,15 @@ try{
   env.MCP_TRANSPORT='stdio';delete env.ACADEMY_OFFLINE;delete env.ACADEMY_API_KEY;
   const live=new Client({name:'built-live-smoke',version:'1'});clients.push(live);
   await live.connect(new StdioClientTransport({command:process.execPath,args:['dist/index.js'],env}));
-  assert.match(live.getInstructions(),/Standard language: de/);
+  assert.match(live.getInstructions(),/Languages: de \(default\)/);
   assert.equal(live.getServerVersion().version,JSON.parse(readFileSync(new URL("../package.json",import.meta.url))).version);
-  const listed=await live.listTools();assert.deepEqual(listed.tools.map(tool=>tool.name),['academy_start','search','fetch','academy_welcome']);
+  const listed=await live.listTools();assert.deepEqual(listed.tools.map(tool=>tool.name),['academy_start','search','fetch']);
+  assert.equal((await live.callTool({name:'academy_welcome',arguments:{}})).isError,false,'old names stay callable');
   for(const [name,args] of [['academy_start',{}],['search',{query:'test'}],['fetch',{id:'test'}]]){
     const result=await live.callTool({name,arguments:args});assert.equal(result.isError,false);assert.equal(result.structuredContent.result.source,'live-mock');assert.equal(result.structuredContent.result.locale,'de');
   }
   await assert.rejects(()=>live.callTool({name:'academy_notes',arguments:{}}),error=>error.code===-32602);
-  assert.ok(reads>=5,'registry must be read from Academy at runtime');
+  assert.ok(reads>=1 && reads<=2,`registry is read at runtime and kept for a short time, reads: ${reads}`);
   const offline=new Client({name:'built-offline-smoke',version:'1'});clients.push(offline);
   await offline.connect(new StdioClientTransport({command:process.execPath,args:['dist/index.js','--offline'],env}));
   assert.match(offline.getInstructions(),/Legacy offline curriculum snapshot/);

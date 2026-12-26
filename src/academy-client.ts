@@ -8,7 +8,7 @@ import { SCOPES, hasScopes, MCP_RESOURCE, type Grant } from "./auth/grants.js";
 
 export interface Envelope extends Record<string,unknown> {
   success: boolean; result: unknown;
-  errors: Array<{code:number;slug:string;message:string;hint:string;documentation_url:string}>;
+  errors: Array<{code:number;slug:string;message:string;hint:string;documentation_url:string;details?:Record<string,unknown>}>;
   messages: unknown[]; request_id: string;
 }
 export interface Operation {
@@ -95,6 +95,26 @@ export function failure(slug:string,code:number,message:string,hint:string,local
   if(translated)[message,hint]=translated;
   return {success:false,result:null,errors:[{slug,code,message,hint,documentation_url:`https://studiomeyer.academy/v1/errors#${slug}`}],messages:[],request_id:`req_${randomUUID()}`};
 }
+/** Seconds from a Retry-After header (number or date), bounded; 60 when the server names none. */
+function retryAfterSeconds(response:Response):number {
+  const raw=response.headers.get("retry-after")?.trim() ?? "";
+  const seconds=/^\d+$/.test(raw) ? Number(raw) : Math.ceil((Date.parse(raw)-Date.now())/1000);
+  return Number.isFinite(seconds) ? Math.min(3600,Math.max(1,seconds)) : 60;
+}
+const WAIT:Record<AcademyLocale,(seconds:number)=>string>={
+  de:seconds=>`Warte ${seconds} Sekunden und wiederhole den Aufruf dann einmal.`,
+  en:seconds=>`Wait ${seconds} seconds, then repeat the call once.`,
+  es:seconds=>`Espera ${seconds} segundos y repite la llamada una vez.`,
+};
+/** The limit is reached, the Academy is not down. Tool results have no headers, so the wait is part of the error. */
+export function rateLimited(seconds:number,locale:AcademyLocale="de"):Envelope {
+  const envelope=failure("rate_limited",1200,"Too many requests.",WAIT.en(seconds),locale);
+  envelope.errors[0]={...envelope.errors[0],hint:WAIT[locale](seconds),details:{retry_after_seconds:seconds}};
+  return envelope;
+}
+function isLimitAnswer(response:Response,envelope:unknown):boolean {
+  return response.status===429 || isEnvelope(envelope) && envelope.errors[0]?.slug==="rate_limited";
+}
 export function isEnvelope(value:unknown):value is Envelope {
   if(!value || typeof value!=="object")return false;
   const row=value as Record<string,unknown>;
@@ -107,12 +127,18 @@ export class AcademyUnavailable extends Error {
   constructor(readonly envelope:Envelope){super("Academy service unavailable");}
 }
 async function request(path:string,init:RequestInit={}):Promise<Response> {
-  return fetch(new URL(path,academyBaseUrl()),{...init,redirect:"error",signal:AbortSignal.timeout(15000)});
+  // Names this server to the Academy so its many readers do not share the
+  // bucket for unknown callers. It grants no access to personal data.
+  const service=process.env.ACADEMY_MCP_SERVICE_TOKEN;
+  const headers=new Headers(init.headers);
+  if(service)headers.set("X-Academy-Service-Authorization",`Bearer ${service}`);
+  return fetch(new URL(path,academyBaseUrl()),{...init,headers,redirect:"error",signal:AbortSignal.timeout(15000)});
 }
 export async function loadRegistry():Promise<Registry> {
   try {
     const response=await request("/v1",{headers:{Accept:"application/json"}});
-    const envelope:unknown=await response.json();
+    const envelope:unknown=await response.json().catch(()=>null);
+    if(isLimitAnswer(response,envelope))throw new AcademyUnavailable(rateLimited(retryAfterSeconds(response)));
     if(!response.ok || !isEnvelope(envelope) || !envelope.success || !envelope.result || typeof envelope.result!=="object")throw new Error("Invalid registry envelope");
     const registry=envelope.result as Registry;
     if(!Array.isArray(registry.operations) || registry.operations.length===0)throw new Error("Missing operations");
@@ -134,6 +160,32 @@ export async function loadRegistry():Promise<Registry> {
     throw new AcademyUnavailable(failure("temporarily_unavailable",9002,"Academy registry is unavailable.","Retry later; the MCP requires the live Academy registry."));
   }
 }
+const REGISTRY_CACHE_MS=30_000, REGISTRY_STALE_MS=600_000;
+let cached:{base:string;registry:Registry;at:number}|undefined;
+let loading:{base:string;promise:Promise<Registry>}|undefined;
+/**
+ * Registry for serving requests. Without this every tool call cost the Academy
+ * two requests. Rights are not cached: grants are revalidated per call and the
+ * Academy checks every personal operation again.
+ * ACADEMY_REGISTRY_CACHE_SECONDS=0 reads live every time.
+ */
+export async function currentRegistry():Promise<Registry> {
+  const configured=process.env.ACADEMY_REGISTRY_CACHE_SECONDS;
+  const maxAge=configured!==undefined && /^\d+$/.test(configured) ? Number(configured)*1000 : REGISTRY_CACHE_MS;
+  const base=academyBaseUrl();
+  if(maxAge>0 && cached?.base===base && Date.now()-cached.at<maxAge)return cached.registry;
+  if(loading?.base!==base) {
+    const promise=loadRegistry().then(registry=>{cached={base,registry,at:Date.now()};return registry;}).finally(()=>{if(loading?.promise===promise)loading=undefined;});
+    loading={base,promise};
+  }
+  try {return await loading.promise;}
+  catch(error) {
+    // A reached limit is no reason to forget a registry read minutes ago. A real outage is reported.
+    const limited=error instanceof AcademyUnavailable && error.envelope.errors[0]?.slug==="rate_limited";
+    if(maxAge>0 && limited && cached?.base===base && Date.now()-cached.at<REGISTRY_STALE_MS)return cached.registry;
+    throw error;
+  }
+}
 function canAccess(operation:Operation,grant:Grant|null):boolean {
   return operation.public || !!grant && grant.resource===MCP_RESOURCE && hasScopes(grant,operation.requiredScopes);
 }
@@ -151,49 +203,76 @@ export function envelopeOutputSchema(resultSchema:JsonSchemaType):NonNullable<To
     {properties:{success:{const:false},result:{type:"null"},errors:{minItems:1}}},
   ]};
 }
-const TRANSPORT_PROPERTIES={locale:{type:"string" as const,enum:["de","en","es"],default:"de",description:"MCP transport locale; not a service input field."},idempotencyKey:{type:"string" as const,minLength:1,maxLength:200,description:"Transport retry key, forwarded as Idempotency-Key."}};
-/** Strict object-union branches must explicitly admit the same transport fields. */
-function withTransportProperties(schema:JsonSchemaType):JsonSchemaType {
-  const extended:JsonSchemaType={...schema,properties:{...schema.properties,...TRANSPORT_PROPERTIES}};
+const LOCALE_PROPERTY={locale:{type:"string" as const,enum:["de","en","es"],default:"de",description:"Language of the response: de, en or es. Default de."}};
+const RETRY_PROPERTY={idempotencyKey:{type:"string" as const,minLength:1,maxLength:200,description:"Optional key that makes a retry safe: send the same key again when repeating the same action, a new key for a new action."}};
+type ExtraProperties=typeof LOCALE_PROPERTY & Partial<typeof RETRY_PROPERTY>;
+const isReadOnly=(operation:Operation)=>operation.mcp!.annotations.readOnlyHint===true;
+/** Reading needs no retry key, so it is only offered where something is saved. */
+function extraProperties(operation:Operation):ExtraProperties {return isReadOnly(operation) ? LOCALE_PROPERTY : {...LOCALE_PROPERTY,...RETRY_PROPERTY};}
+/** Strict object-union branches must explicitly admit the same extra fields. */
+function withExtraProperties(schema:JsonSchemaType,extra:ExtraProperties):JsonSchemaType {
+  const extended:JsonSchemaType={...schema,properties:{...schema.properties,...extra}};
   for(const keyword of ["oneOf","anyOf","allOf"] as const) {
     const branches=schema[keyword];
-    if(Array.isArray(branches))extended[keyword]=branches.map(branch=>typeof branch==="object" ? withTransportProperties(branch) : branch);
+    if(Array.isArray(branches))extended[keyword]=branches.map(branch=>typeof branch==="object" ? withExtraProperties(branch,extra) : branch);
   }
   return extended;
 }
-function toolInputSchema(operation:Operation,name:string):Tool["inputSchema"] {
-  const alias=operation.mcp!.deprecatedAliases.includes(name);
-  return {...withTransportProperties(operation.inputSchema),type:"object",properties:{...operation.inputSchema.properties,...TRANSPORT_PROPERTIES},required:operation.inputSchema.required,...(alias ? {required:[],additionalProperties:true,description:"Deprecated alias: legacy fields are normalized and strictly validated by Academy."} : {})};
+function toolInputSchema(operation:Operation):Tool["inputSchema"] {
+  const extra=extraProperties(operation);
+  return {...withExtraProperties(operation.inputSchema,extra),type:"object",properties:{...operation.inputSchema.properties,...extra},required:operation.inputSchema.required};
 }
-export function toolsFor(registry:Registry,grant:Grant|null):Tool[] {
+/**
+ * Tools for tools/list. Old names are left out since 0.7.0: they doubled the
+ * list and agents picked them by chance. Calls with an old name still work, see
+ * findOperation. `includeAliases` shows them with the schema of the original.
+ */
+export function toolsFor(registry:Registry,grant:Grant|null,options:{includeAliases?:boolean}={}):Tool[] {
   return registry.operations.filter(operation=>operation.mcp && canAccess(operation,grant)).flatMap(operation=>{
-    const metadata=operation.mcp!;
-    return [...metadata.names,...metadata.deprecatedAliases].map(name=>({name,description:metadata.deprecatedAliases.includes(name) ? `${operation.description} (Deprecated alias for ${metadata.names[0]}; retained for one version.)` : operation.description,inputSchema:toolInputSchema(operation,name),outputSchema:envelopeOutputSchema(operation.outputSchema),annotations:metadata.annotations,...(metadata.deprecatedAliases.includes(name) ? {_meta:{deprecated:true,canonicalName:metadata.names[0]}} : {})}));
+    const metadata=operation.mcp!, base={inputSchema:toolInputSchema(operation),outputSchema:envelopeOutputSchema(operation.outputSchema),annotations:metadata.annotations};
+    return [...metadata.names.map(name=>({name,description:operation.description,...base})),
+      ...(options.includeAliases ? metadata.deprecatedAliases.map(name=>({name,description:`Old name of ${metadata.names[0]}, use that instead. ${operation.description}`,...base,_meta:{deprecated:true,canonicalName:metadata.names[0]}})) : [])];
   });
+}
+function findOperation(registry:Registry,name:string):Operation|undefined {
+  return registry.operations.find(op=>op.mcp && [...op.mcp.names,...op.mcp.deprecatedAliases].includes(name));
+}
+/** Missing rights, before the input is checked: "invalid input" would send the agent looking in the wrong place. */
+export function accessFailure(registry:Registry,name:string,grant:Grant|null,locale:AcademyLocale="de"):Envelope|null {
+  const operation=findOperation(registry,name);
+  if(!operation || operation.public || grant && grant.resource!==MCP_RESOURCE || canAccess(operation,grant))return null;
+  if(!grant)return failure("auth_required",1000,"This operation needs a signed-in person.","Connect with OAuth and let the person select the required permissions.",locale);
+  const missing=operation.requiredScopes.filter(scope=>!grant.scopes.some(granted=>granted===scope));
+  const spending=missing.includes("credits:spend");
+  const envelope=failure(spending ? "credits_spend_not_granted" : "insufficient_scope",spending ? 1003 : 1002,"This operation needs additional permissions.",`Reconnect with OAuth and let the person grant ${missing.join(" and ")}.`,locale);
+  envelope.errors[0]={...envelope.errors[0],details:{missing_scopes:missing}};
+  return envelope;
 }
 /** Protocol errors are separate from operation execution/business errors. */
 export function validateToolCall(registry:Registry,name:string,input:Record<string,unknown>):Envelope|null {
   const locale:AcademyLocale=input.locale==="en"||input.locale==="es"?input.locale:"de";
-  const operation=registry.operations.find(op=>op.mcp && [...op.mcp.names,...op.mcp.deprecatedAliases].includes(name));
+  const operation=findOperation(registry,name);
   if(!operation)return failure("not_found",1101,"Unknown tool.","Read tools/list for available tools.",locale);
-  const validate = validatorsFor(registry)(toolInputSchema(operation,name));
-  if(!validate(input))return failure("validation_failed",1100,"Invalid tool arguments.","Read tools/list and use the declared fields and types.",locale);
+  // Old names accept old field names; the Academy normalizes and checks them.
+  if(operation.mcp!.deprecatedAliases.includes(name))return null;
+  // A retry key on a read has no effect and is no reason to refuse the call.
+  const {idempotencyKey:_unused,...withoutKey}=input;
+  const validate = validatorsFor(registry)(toolInputSchema(operation));
+  if(!validate(isReadOnly(operation) ? withoutKey : input))return failure("validation_failed",1100,"Invalid tool arguments.","Read tools/list and use the declared fields and types.",locale);
   return null;
 }
 export async function executeOperation(registry:Registry,name:string,input:Record<string,unknown>,identity:CallIdentity|null):Promise<Envelope> {
   const errorLocale:AcademyLocale=input.locale==="en" || input.locale==="es" ? input.locale : "de";
   const fail=(slug:string,code:number,message:string,hint:string)=>failure(slug,code,message,hint,errorLocale);
-  const operation=registry.operations.find(op=>op.mcp && [...op.mcp.names,...op.mcp.deprecatedAliases].includes(name));
+  const operation=findOperation(registry,name);
   if(!operation)return fail("not_found",1101,"Unknown tool.","Read tools/list for the current operation registry.");
   let grant=identity?.grant ?? null;
   if(!operation.public && identity) {
     try {grant=await identity.revalidate();} catch {return fail("temporarily_unavailable",9002,"Authorization cannot be verified.","Retry later.");}
   }
   if(!operation.public && grant && grant.resource!==MCP_RESOURCE)return fail("invalid_token",1001,"This token is for another resource.","Use an OAuth token issued for the MCP resource.");
-  if(!canAccess(operation,grant)) {
-    const spending=operation.requiredScopes.includes("credits:spend") && !grant?.scopes.includes("credits:spend");
-    return fail(identity && grant ? spending ? "credits_spend_not_granted" : "insufficient_scope" : "auth_required",identity && grant ? spending ? 1003 : 1002 : 1000,"This operation needs additional authorization.","Reconnect using OAuth and let the person select the required scopes.");
-  }
+  const denied=accessFailure(registry,name,identity ? grant : null,errorLocale);
+  if(denied)return denied;
   const {locale="de",idempotencyKey,...serviceInput}=input;
   if(!["de","en","es"].includes(locale as string))return fail("locale_not_supported",1107,"Unsupported locale.","Use de, en or es.");
   if(idempotencyKey!==undefined && (typeof idempotencyKey!=="string" || !/^[\x21-\x7e]{1,200}$/.test(idempotencyKey)))return fail("validation_failed",1100,"Invalid idempotency key.","Use a nonempty ASCII idempotencyKey of at most 200 characters.");
@@ -212,11 +291,11 @@ export async function executeOperation(registry:Registry,name:string,input:Recor
     const service=process.env.ACADEMY_MCP_SERVICE_TOKEN;
     if(!identity || !service)return fail("temporarily_unavailable",9002,"Personal Academy operations are unavailable.","The service operator must configure the Academy service authorization.");
     headers.Authorization=`Bearer ${identity.accessToken}`;
-    headers["X-Academy-Service-Authorization"]=`Bearer ${service}`;
   }
   try {
     const response=await request("/api/academy/execute",{method:"POST",headers,body:JSON.stringify({operation:operation.id,input:serviceInput,locale})});
-    const envelope:unknown=await response.json();
+    const envelope:unknown=await response.json().catch(()=>null);
+    if(isLimitAnswer(response,envelope))return rateLimited(retryAfterSeconds(response),errorLocale);
     if(!isEnvelope(envelope))throw new Error("Invalid service envelope");
     if(!response.ok && envelope.success)throw new Error("Inconsistent service status");
     if(envelope.success && !validator(operation.outputSchema)(envelope.result))throw new Error("Service result does not match declared result schema");
@@ -225,17 +304,18 @@ export async function executeOperation(registry:Registry,name:string,input:Recor
   } catch {return fail("temporarily_unavailable",9002,"Academy service is unavailable.","Retry later. For an uncertain credit outcome, inspect the credit ledger before retrying.");}
 }
 
-const DOCS={quickstart:"/quickstart.md",errors:"/v1/errors","package-format":"/entwickler/paketformat.md"} as const;
-export const DOCUMENT_URIS=Object.keys(DOCS).map(id=>`academy://docs/${id}`);
-export async function readDocumentation(uri:string,registry:Registry):Promise<string> {
-  const key=uri.replace("academy://docs/","") as keyof typeof DOCS;
-  if(!DOCUMENT_URIS.includes(uri))throw new Error("Unknown documentation resource");
-  // Root publishes links; confirmed machine paths cover older index envelopes.
-  const docs=registry.links;
-  const fromIndex=docs && typeof docs==="object" ? (docs as Record<string,unknown>)[key==="package-format" ? "package_format" : key] : undefined;
-  const target=typeof fromIndex==="string" ? new URL(fromIndex,academyBaseUrl()) : new URL(DOCS[key],academyBaseUrl());
-  if(target.origin!==academyBaseUrl())throw new Error("Documentation must belong to Academy");
-  const response=await request(`${target.pathname}${target.search}`,{headers:{Accept:"text/markdown"}});
+/** Written for agents, therefore all in English and described in resources/list. */
+const DOCS={
+  quickstart:{path:"/quickstart.md",title:"Quickstart for agents",description:"First requests against the REST API and MCP server: read the index, find content, connect. English."},
+  errors:{path:"/v1/errors?locale=en",title:"Error codes",description:"Every error slug with its meaning and what to do next. Read it when a call fails and the hint is not enough. English."},
+  "package-format":{path:"/en/developers/paketformat.md",title:"Package format",description:"How installation plans, lockfiles and file hashes work. Only needed for academy_install and academy_check_updates. English."},
+} as const;
+export const DOCUMENTS=Object.entries(DOCS).map(([id,{title,description}])=>({uri:`academy://docs/${id}`,name:id,title,description,mimeType:"text/markdown"}));
+export async function readDocumentation(uri:string):Promise<string> {
+  const document=Object.entries(DOCS).find(([id])=>uri===`academy://docs/${id}`)?.[1];
+  if(!document)throw new Error("Unknown documentation resource");
+  const response=await request(document.path,{headers:{Accept:"text/markdown","Accept-Language":"en"}});
+  if(response.status===429)throw new AcademyUnavailable(rateLimited(retryAfterSeconds(response),"en"));
   if(!response.ok || !(response.headers.get("content-type") ?? "").match(/text\/(markdown|plain)/))throw new Error("Live documentation unavailable");
   return response.text();
 }

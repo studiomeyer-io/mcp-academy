@@ -67,7 +67,7 @@ export async function handleAgentIdentity(req:IncomingMessage,res:ServerResponse
       const budget=checkMagicLinkMailBudget(email,{requesterIp:clientIp(req)});
       if(budget.ok&&await isUserAllowed(email)) {
         const token=form.get("claim_attempt_token")??"",magic=await prepareClaimMagic(token,nonce,form.get("csrf")??"",email);
-        if(magic)await sendMagicLinkEmail(email,`${getBaseUrl()}${CLAIM}/confirm?token=${magic}&claim_attempt_token=${encodeURIComponent(token)}&lang=${locale}`);
+        if(magic)await sendMagicLinkEmail(email,`${getBaseUrl()}${CLAIM}/confirm?token=${magic}&claim_attempt_token=${encodeURIComponent(token)}&lang=${locale}`,locale);
       }
       return render(`<h2>${copy.sentTitle}</h2><p>${copy.sent}</p>`);
     }
