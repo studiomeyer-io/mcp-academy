@@ -1,7 +1,7 @@
 # mcp-academy
 
 Implementation version: 0.7.0. No publication or deployment is implied. What changed: [release notes](./docs/claude/agent-platform.md#version-070).
-StudioMeyer Academy in your AI client. Public learning paths, lessons, library content and search are read live from [Academy](https://studiomeyer.academy). German is the default; English and Spanish are supported.
+Free AI learning for everyday life and work, with technical material for developers, in your AI client. Public learning paths, lessons, library content and search are read live from [Academy](https://studiomeyer.academy). German is the default; English and Spanish are supported.
 
 Connect without signing in:
 
