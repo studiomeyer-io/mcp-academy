@@ -47,7 +47,7 @@ export const PUBLIC_TOOLS: ToolDef[] = [
   {
     name: "academy_welcome",
     description:
-      "ALWAYS call this first when a user connects or asks what this is. Returns a short orientation for StudioMeyer Academy — a free 6-level 'Memory-First AI Operator' curriculum (Levels 1-3 fundamentals, 4-6 memory/MCP/multi-agent), plus playbooks and build recipes. Read it back to the user in their language and offer to start at their level.",
+      "Read an orientation for the historical read-only Academy snapshot. For the live free learning paths for everyday life, work and development, use academy_start.",
     inputSchema: { type: "object", properties: { locale: localeProp } },
   },
   {
@@ -183,52 +183,16 @@ function err(message: string): ToolResult {
 function welcomeText(locale: Locale): string {
   const info = bundleInfo();
   const intro: Record<Locale, string> = {
-    de: `Willkommen bei der StudioMeyer Academy — der Memory-First AI Operator School.
-
-Das ist ein KOSTENLOSER Kurs, direkt hier im Chat. Ich bin dein Tutor.
-
-Was dich erwartet:
-- 6 Level: 1-3 Grundlagen (LLMs, Prompting, einfache Automatisierung), 4-6 das Fortgeschrittene was sonst keiner lehrt (Memory, MCP-Protokoll, Multi-Agent-Systeme, eigenen MCP-Server bauen und verkaufen).
-- Praxis-Playbooks und Build-Rezepte zum direkt Mitmachen.
-
-So lernst du mit mir:
-1. Sag mir dein Niveau, oder ich rufe academy_levels auf und wir suchen den Einstieg.
-2. Ich hole die Lektion (academy_lesson) und erklaere sie dir, beantworte Fragen, gebe Beispiele.
-3. Du bestimmst Tempo und Sprache (de/en/es).
-
-Womit willst du anfangen?`,
-    en: `Welcome to StudioMeyer Academy — the Memory-First AI Operator School.
-
-This is a FREE course, right here in the chat. I'm your tutor.
-
-What's inside:
-- 6 levels: 1-3 fundamentals (LLMs, prompting, simple automation), 4-6 the advanced material almost nobody teaches (memory, the MCP protocol, multi-agent systems, building and selling your own MCP server).
-- Hands-on playbooks and build recipes you can follow along.
-
-How to learn with me:
-1. Tell me your level, or I'll call academy_levels and we find your starting point.
-2. I pull the lesson (academy_lesson) and teach it to you, answer questions, give examples.
-3. You set the pace and language (de/en/es).
-
-Where would you like to start?`,
-    es: `Bienvenido a StudioMeyer Academy — la escuela Memory-First AI Operator.
-
-Es un curso GRATUITO, aqui mismo en el chat. Soy tu tutor.
-
-Que incluye:
-- 6 niveles: 1-3 fundamentos (LLMs, prompting, automatizacion simple), 4-6 lo avanzado que casi nadie ensena (memoria, el protocolo MCP, sistemas multiagente, crear y vender tu propio servidor MCP).
-- Playbooks practicos y recetas de construccion para seguir paso a paso.
-
-Como aprender conmigo:
-1. Dime tu nivel, o llamo a academy_levels y buscamos tu punto de partida.
-2. Traigo la leccion (academy_lesson) y te la enseno, respondo preguntas, doy ejemplos.
-3. Tu marcas el ritmo y el idioma (de/en/es).
-
-Por donde quieres empezar?`,
+    de: `StudioMeyer Academy: kostenlos KI im Alltag und im Job lernen, mit technischen Themen für Entwickler.
+Dieser Offline-Bestand enthält ältere Lektionen, Playbooks und Rezepte. Für aktuelle Lernwege öffne https://studiomeyer.academy.`,
+    en: `StudioMeyer Academy: free AI learning for everyday life and work, with technical topics for developers.
+This offline snapshot contains older lessons, playbooks and recipes. For current learning paths, open https://studiomeyer.academy.`,
+    es: `StudioMeyer Academy: aprende IA gratis en el día a día y el trabajo, con temas técnicos para desarrolladores.
+Esta biblioteca sin conexión contiene lecciones, guías y recetas anteriores. Para las rutas actuales, abre https://studiomeyer.academy.`,
   };
   const perLocaleLessons = Math.round(info.counts.lessons / 3);
   const perLocalePlaybooks = Math.round(info.counts.playbooks / 3);
-  return `${intro[locale]}\n\n— ${perLocaleLessons} lessons · ${perLocalePlaybooks} playbooks · ${info.counts.recipes} recipes · content as of ${info.generatedAt}. Full site: https://studiomeyer.academy`;
+  return `${intro[locale]}\n\n${perLocaleLessons} lessons · ${perLocalePlaybooks} playbooks · ${info.counts.recipes} recipes · content as of ${info.generatedAt}. Full site: https://studiomeyer.academy`;
 }
 
 /** Returns null if `name` is not a public tool (so caller can try account tools). */

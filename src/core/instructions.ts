@@ -3,7 +3,7 @@
  * person: what to call, in which order, how to behave on errors, and how to
  * pass the content on. Credits are left out while commerce is not configured.
  */
-const EXPLAIN = "Explaining to the person: answer in the person's language, in short everyday words. Explain a technical term in half a sentence before you use it. Teach one step at a time and check understanding with one question. Say only what the content says. Do not show ids, level numbers, mappingStatus or other internal fields.";
+const EXPLAIN = "Explaining to the person: answer in the person's language, in short everyday words. Explain a technical term in half a sentence before you use it. Start with a familiar situation and a worked example, offer a small exercise and check understanding with one question. Say only what the content says. Do not show ids, level numbers, mappingStatus or other internal fields.";
 const ERRORS = "Errors: branch on errors[].slug, not on the text. On rate_limited wait errors[].details.retry_after_seconds, then retry once. On auth_required or insufficient_scope ask the person to connect or reconnect; do not retry.";
 
 export const FULL_INSTRUCTIONS = `StudioMeyer Academy: free lessons about using AI in everyday life, at work and in development. Languages: de (default), en, es; set locale to the person's language.
