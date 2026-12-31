@@ -19,7 +19,7 @@ Issues #66 to #69, studiomeyer-io/academy#58 and #50 (sign-in mail). 25.12.2026.
 
 **Sign-in mail.** `sendMagicLinkEmail` takes the language of the sign-in page (de, en, es).
 
-**Version.** Raise `VERSION` in `src/server.ts` and `ACADEMY_MCP_VERSION` in the Academy repository together. `npm run check:live` compares `/health`, `/v1` and `/.well-known/mcp.json`. The npm package was not published with this release; npm still has 0.6.0.
+**Version.** Raise `VERSION` in `src/server.ts` and `ACADEMY_MCP_VERSION` in the Academy repository together. `npm run check:live` compares `/health`, `/v1` and `/.well-known/mcp.json`. The npm package 0.7.0 followed on 31.12.2026, published from GitHub Actions with provenance.
 
 **Dependencies.** hono 4.13.28, @modelcontextprotocol/sdk 1.32.3, nodemailer 10.6.11, @types/node 22.20.8, tsx 4.23.16 (Dependabot #64 and #65). Upgrade notes checked: this server uses neither `createMcpExpressApp` nor an `EventStore`, and it has no sessions that survive a deployment.
 
